@@ -662,7 +662,6 @@ computeAvgCommunProb_Visium <- function(
   } else if (avg.type=="sum"){
     computeAvgCommunProb_LR_Visium <- computeAvgCommunProb_LR_Visium_Sum
   }
-  gc()
 
   if (colocalization.use) {
     data.spatial <- object@images$coordinates
@@ -674,11 +673,11 @@ computeAvgCommunProb_Visium <- function(
   cat(paste0(cli.symbol(),'Compute group-level cell-cell communication... <<< [', Sys.time(),']'),'\n')
 
   Prob <- array(0, dim = c(numCluster,numCluster,nLR))
-  Pval <- array(1, dim = c(numCluster,numCluster,nLR))
   dimnames(Prob) <- list(levels(group), levels(group), rownames(pairLRsig))
-  dimnames(Pval) <- dimnames(Prob)
 
   set.seed(seed.use)
+  # Sequential futures already have access to the local variables.
+  scan.globals <- !inherits(future::plan(), "sequential")
 
   # retain dim-3, sum up dim-1 && dim-2, `prob.sum` stores each LR's number of cell-level links/interactions
   prob.sum <- purrr::map_dbl(
@@ -693,7 +692,6 @@ computeAvgCommunProb_Visium <- function(
   LRsig.use.idx <- which(prob.sum > 0)
 
   object@net$tmp$LRsig.use.idx <- LRsig.use.idx
-  gc()
 
   if(length(LRsig.use.idx) < 1){
     stop("Each LR pair does not have any spot-level links/interactions.")
@@ -701,31 +699,25 @@ computeAvgCommunProb_Visium <- function(
 
   cat(cli.symbol(),"compute the average signaling per cell group...\n")
   Prob.avg_ <- my_future_sapply(
+    future.globals = scan.globals,
     X = seq_len(length(LRsig.use.idx)),
     FUN = function(x) {
-      i <- LRsig.use.idx[[x]] # one LR pair index
-
-      # compute the average signaling per cell group
-      prob.cell.i <- prob.cell_[[i]]
-
-      Prob.avg <-
-        computeAvgCommunProb_LR_Visium(
-          prob.cell.i,
-          cell.type.proportion = cell.type.decomposition,
-          cell.type.onehot = cell.type.onehot
-        )
-
-      Prob.avg[pval.colo > thresh.colo] <- 0
-      # Prob: array(0, dim = c(numCluster,numCluster,nLR))
-      gc()
-      return(Prob.avg)
+      i <- LRsig.use.idx[[x]]
+      computeAvgCommunProb_LR_Visium(
+        prob.cell_[[i]],
+        cell.type.proportion = cell.type.decomposition,
+        cell.type.onehot = cell.type.onehot
+      )
     },
     simplify = F # return a list
   )
 
   for (x in seq_len( length(LRsig.use.idx) ) ) {
     i <- LRsig.use.idx[[x]]
-    Prob[ , , i] <- Prob.avg_[[x]]
+    # Colocalization masks only the observed probabilities, not the null distribution.
+    Prob.avg <- Prob.avg_[[x]]
+    Prob.avg[pval.colo > thresh.colo] <- 0
+    Prob[ , , i] <- Prob.avg
   }
 
   # update `prob.sum` & `LRsig.use.idx` to do permutation
@@ -738,41 +730,32 @@ computeAvgCommunProb_Visium <- function(
   if (do.permutation) {
     cat(paste0(cli.symbol(),'Perform permutation test for group-level communication... <<< [', Sys.time(),']'),'\n')
     permutation <- replicate(nboot, sample.int(numCluster, size = numCluster)) # numCluster x nboot
+    # Some pairs may have lost all group-level links after masking.
+    Prob.avg_ <- Prob.avg_[match(LRsig.use.idx, object@net$tmp$LRsig.use.idx)]
     Pval_ <- my_future_lapply(
-      # LRsig.use.idx is a numeric vector
+      future.globals = scan.globals,
       X = seq_len(length(LRsig.use.idx)),
       FUN = function(x){
         i <- LRsig.use.idx[[x]] # one LR pair index
 
-        # compute the average signaling per cell group after permutation
-        prob.cell.i <- prob.cell_[[i]]
+        # (DQ)' P (DQ) = Q' (D' P D) Q, and the link counts for "avg" permute the same way.
+        Prob.avg <- Prob.avg_[[x]]
         Pnull <- as.vector(Prob[ , , i])
 
-        Pboot <- sapply(
-          X = 1:nboot,
-          FUN = function(nE) {
-            # permutation is nGroups x nboot
-            decomposition.boot <- cell.type.decomposition[ ,permutation[, nE]] # group labels order unchanged, change ratio order
-            onehot.boot <- 1*(decomposition.boot>0)
-            Pboot.avg <- computeAvgCommunProb_LR_Visium(
-              prob = prob.cell.i,
-              cell.type.proportion = decomposition.boot,
-              cell.type.onehot = onehot.boot
-            )
-            return(as.vector(Pboot.avg))
-          }
-        )
-        gc()
-        Pboot <- matrix(unlist(Pboot), nrow=length(Pnull), ncol = nboot, byrow = FALSE)
-
-        nReject <- rowSums(Pboot - Pnull > 0)
-        p = nReject/nboot
-        Pval.i <- matrix(p, nrow = numCluster, ncol = numCluster, byrow = FALSE)
-        return(Pval.i)
+        # Accumulate strict exceedances without retaining all K x K draws.
+        nReject <- numeric(length(Pnull))
+        dimnames(Prob.avg) <- NULL
+        for (nE in 1:nboot) {
+          j <- permutation[, nE]
+          draw <- as.vector(Prob.avg[j, j, drop = FALSE])
+          nReject <- nReject + (draw - Pnull > 0)
+        }
+        matrix(nReject / nboot, nrow = numCluster, ncol = numCluster)
       },
       simplify = F, # return a list
       hint.message = "do permutation..."
     )
+    Pval <- array(1, dim = dim(Prob), dimnames = dimnames(Prob))
 
     for (x in seq_len(length(LRsig.use.idx))) {
       # get correct index
