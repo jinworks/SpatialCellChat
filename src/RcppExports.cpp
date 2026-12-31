@@ -23,9 +23,25 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// cellDistanceGraph
+List cellDistanceGraph(NumericMatrix xy, double radius, double width, double ratio, double contact, int threads);
+RcppExport SEXP _SpatialCellChat_cellDistanceGraph(SEXP xySEXP, SEXP radiusSEXP, SEXP widthSEXP, SEXP ratioSEXP, SEXP contactSEXP, SEXP threadsSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::traits::input_parameter< NumericMatrix >::type xy(xySEXP);
+    Rcpp::traits::input_parameter< double >::type radius(radiusSEXP);
+    Rcpp::traits::input_parameter< double >::type width(widthSEXP);
+    Rcpp::traits::input_parameter< double >::type ratio(ratioSEXP);
+    Rcpp::traits::input_parameter< double >::type contact(contactSEXP);
+    Rcpp::traits::input_parameter< int >::type threads(threadsSEXP);
+    rcpp_result_gen = Rcpp::wrap(cellDistanceGraph(xy, radius, width, ratio, contact, threads));
+    return rcpp_result_gen;
+END_RCPP
+}
 
 static const R_CallMethodDef CallEntries[] = {
     {"_SpatialCellChat_ComputeSNN", (DL_FUNC) &_SpatialCellChat_ComputeSNN, 2},
+    {"_SpatialCellChat_cellDistanceGraph", (DL_FUNC) &_SpatialCellChat_cellDistanceGraph, 6},
     {NULL, NULL, 0}
 };
 

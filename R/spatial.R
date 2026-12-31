@@ -552,50 +552,26 @@ computeCellDistance <- function (
   else {
     stop(cli.symbol(2),"Please check the input 'coordinates' and make sure it is a two column matrix.")
   }
-  # calculate the distances
-  d.spatial <- Rfast::Dist(coordinates)
-  NC <- NCOL(d.spatial);gc()
-
-  cat(cli.symbol(),paste0("Apply a predefined spatial distance threshold based on the interaction length(=",interaction.range,"um)...\n"))
-  # ((interaction.range+tol)/ratio) will convert the interaction range's unit
-  # into `pixel/specific unit` used in coordinates from `um`
-  # d.spatial[d.spatial > ((interaction.range+tol)/ratio)] <- 0
-  interaction.range.threshold <- ((interaction.range+tol)/ratio)
-
-  SparseMatSlots <- purrr::map_dfr(
-    .x = 1:NC,
-    .f = function(j){
-      i=which(d.spatial[,j]<=interaction.range.threshold & d.spatial[,j]>0)
-      x=d.spatial[i,j,drop=T]
-      j=rep.int(j,length(i))
-      return(data.frame("i"=i,"j"=j,"x"=x))
-    },
-    .progress=T
-  )
-
-  # long-range distance
-  d.spatial <- Matrix::sparseMatrix(
-    i=SparseMatSlots$i,
-    j=SparseMatSlots$j,
-    x = SparseMatSlots$x,
-    repr = "C",
-    symmetric = F,
-    index1 = T  # i and j are interpreted as 1-based indices
-  )
-  gc()
-
-  # scale the distances
-  if (!is.null(ratio)) {
-    d.spatial@x <- d.spatial@x * ratio
+  coordinates <- as.matrix(coordinates)
+  if (!is.numeric(coordinates) && !is.logical(coordinates)) stop("Expected numeric coordinates.")
+  storage.mode(coordinates) <- "double"
+  radius <- (interaction.range + tol) / ratio
+  cutoff <- contact.range + tol
+  if (!is.numeric(contact.range) && !is.logical(contact.range)) stop("Expected numeric contact range.")
+  if (!length(cutoff)) cutoff <- NA_real_
+  if (!isTRUE(radius > 0) || nrow(coordinates) < 2L) {
+    empty <- new("dgCMatrix")
+    return(list(d.spatial = empty, adj.contact = empty))
   }
 
-  # short-range distance based on contact.range
-  adj.contact <- createCellCellContactMatrixFrom_dspatial(d.spatial = d.spatial,
-                                                          tol = tol,
-                                                          contact.threshold = contact.range)
-
-  res <- list("d.spatial" = d.spatial, "adj.contact" = adj.contact)
-  return(res)
+  # A power-of-two width keeps binning exact. Allow for rounding in the
+  # distance calculation, including subnormal squared differences.
+  scale <- max(abs(coordinates[is.finite(coordinates)]), radius)
+  padding <- 8 * max(.Machine$double.eps * scale, sqrt(.Machine$double.xmin * .Machine$double.eps))
+  width <- 2^ceiling(log2(radius + padding))
+  if (width < radius + padding) width <- width * 2
+  threads <- max(1L, min(6L, getOption("mc.cores", 6L)), na.rm = TRUE)
+  cellDistanceGraph(coordinates, radius, width, ratio, cutoff, threads)
 }
 
 #' create a cell-cell contact matrix from `d.spatial` object
