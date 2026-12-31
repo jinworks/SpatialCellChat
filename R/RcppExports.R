@@ -5,3 +5,7 @@ ComputeSNN <- function(nn_ranked, prune) {
     .Call(`_SpatialCellChat_ComputeSNN`, nn_ranked, prune)
 }
 
+cellDistanceGraph <- function(xy, radius, width, ratio, contact, threads) {
+    .Call(`_SpatialCellChat_cellDistanceGraph`, xy, radius, width, ratio, contact, threads)
+}
+
